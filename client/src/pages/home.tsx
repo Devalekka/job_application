@@ -1,12 +1,11 @@
 import { useState, useEffect, useMemo } from "react";
-import { format } from "date-fns";
+import { format, isAfter, isBefore, addDays, isToday, isTomorrow } from "date-fns";
 import {
   Plus,
   Briefcase,
   LayoutGrid,
   Table as TableIcon,
   BarChart3,
-  Search,
   Edit2,
   Trash2,
   ExternalLink,
@@ -16,8 +15,10 @@ import {
   Building2,
   ChevronUp,
   ChevronDown,
+  Bell,
+  Clock,
+  AlertCircle,
   X,
-  GripVertical,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,7 +51,14 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
-type Status = "applied" | "mail received" | "interview call" | "selected" | "in waiting";
+type Status = "applied" | "mail received" | "interview call" | "selected" | "shortlisted in interview";
+
+interface Reminder {
+  id: string;
+  date: string;
+  note: string;
+  applicationId: string;
+}
 
 interface JobApplication {
   id: string;
@@ -62,20 +70,22 @@ interface JobApplication {
   salaryRange: string;
   notes: string;
   status: Status;
+  interviewNotes: string;
   createdAt: number;
 }
 
-const STATUSES: Status[] = ["applied", "mail received", "interview call", "selected", "in waiting"];
+const STATUSES: Status[] = ["applied", "mail received", "interview call", "selected", "shortlisted in interview"];
 
 const STATUS_COLORS: Record<Status, { bg: string; text: string; border: string }> = {
-  applied: { bg: "bg-blue-50", text: "text-blue-700", border: "border-blue-200" },
+  applied: { bg: "bg-pink-50", text: "text-pink-700", border: "border-pink-200" },
   "mail received": { bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200" },
   "interview call": { bg: "bg-purple-50", text: "text-purple-700", border: "border-purple-200" },
   selected: { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200" },
-  "in waiting": { bg: "bg-slate-50", text: "text-slate-600", border: "border-slate-200" },
+  "shortlisted in interview": { bg: "bg-sky-50", text: "text-sky-700", border: "border-sky-200" },
 };
 
 const STORAGE_KEY = "devas-job-applications";
+const REMINDERS_KEY = "devas-job-reminders";
 
 function generateId(): string {
   return Math.random().toString(36).substring(2) + Date.now().toString(36);
@@ -94,6 +104,19 @@ function saveApplications(apps: JobApplication[]): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(apps));
 }
 
+function loadReminders(): Reminder[] {
+  try {
+    const data = localStorage.getItem(REMINDERS_KEY);
+    return data ? JSON.parse(data) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveReminders(reminders: Reminder[]): void {
+  localStorage.setItem(REMINDERS_KEY, JSON.stringify(reminders));
+}
+
 interface ApplicationFormProps {
   application?: JobApplication | null;
   onSubmit: (data: Omit<JobApplication, "id" | "createdAt">) => void;
@@ -110,6 +133,7 @@ function ApplicationForm({ application, onSubmit, onClose }: ApplicationFormProp
     salaryRange: application?.salaryRange || "",
     notes: application?.notes || "",
     status: application?.status || ("applied" as Status),
+    interviewNotes: application?.interviewNotes || "",
   });
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -222,11 +246,105 @@ function ApplicationForm({ application, onSubmit, onClose }: ApplicationFormProp
         />
       </div>
 
+      {formData.status === "shortlisted in interview" && (
+        <div className="space-y-2 p-4 bg-sky-50 rounded-lg border border-sky-200">
+          <Label htmlFor="interviewNotes" className="flex items-center gap-2 text-sky-700">
+            <Bell className="w-4 h-4" />
+            Next Interview Round Notes
+          </Label>
+          <Textarea
+            id="interviewNotes"
+            data-testid="input-interview-notes"
+            value={formData.interviewNotes}
+            onChange={(e) => setFormData({ ...formData, interviewNotes: e.target.value })}
+            placeholder="Write details about your next interview round (date, time, format, topics to prepare, etc.)..."
+            rows={4}
+            className="bg-white"
+          />
+        </div>
+      )}
+
       <div className="flex gap-3 pt-2">
         <Button type="submit" data-testid="button-submit-application" className="flex-1">
           {application ? "Update Application" : "Add Application"}
         </Button>
         <Button type="button" variant="outline" onClick={onClose} data-testid="button-cancel">
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface ReminderFormProps {
+  applications: JobApplication[];
+  onSubmit: (reminder: Omit<Reminder, "id">) => void;
+  onClose: () => void;
+}
+
+function ReminderForm({ applications, onSubmit, onClose }: ReminderFormProps) {
+  const [formData, setFormData] = useState({
+    date: format(addDays(new Date(), 1), "yyyy-MM-dd"),
+    note: "",
+    applicationId: applications[0]?.id || "",
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSubmit(formData);
+    onClose();
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-5">
+      <div className="space-y-2">
+        <Label htmlFor="reminderApp">Application</Label>
+        <Select
+          value={formData.applicationId}
+          onValueChange={(value) => setFormData({ ...formData, applicationId: value })}
+        >
+          <SelectTrigger data-testid="select-reminder-app">
+            <SelectValue placeholder="Select application" />
+          </SelectTrigger>
+          <SelectContent>
+            {applications.map((app) => (
+              <SelectItem key={app.id} value={app.id}>
+                {app.companyName} - {app.role}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="reminderDate">Reminder Date *</Label>
+        <Input
+          id="reminderDate"
+          data-testid="input-reminder-date"
+          type="date"
+          value={formData.date}
+          onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+          required
+        />
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="reminderNote">Note (optional)</Label>
+        <Textarea
+          id="reminderNote"
+          data-testid="input-reminder-note"
+          value={formData.note}
+          onChange={(e) => setFormData({ ...formData, note: e.target.value })}
+          placeholder="e.g., Follow up on application status..."
+          rows={3}
+        />
+      </div>
+
+      <div className="flex gap-3 pt-2">
+        <Button type="submit" data-testid="button-submit-reminder" className="flex-1">
+          Add Reminder
+        </Button>
+        <Button type="button" variant="outline" onClick={onClose}>
           Cancel
         </Button>
       </div>
@@ -255,16 +373,18 @@ type SortDirection = "asc" | "desc";
 
 export default function Home() {
   const [applications, setApplications] = useState<JobApplication[]>([]);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [isReminderDialogOpen, setIsReminderDialogOpen] = useState(false);
   const [editingApplication, setEditingApplication] = useState<JobApplication | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState<Status | "all">("all");
   const [sortField, setSortField] = useState<SortField>("applicationDate");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [activeView, setActiveView] = useState<"table" | "kanban" | "analytics">("table");
+  const [activeView, setActiveView] = useState<"table" | "workflow" | "analytics">("table");
 
   useEffect(() => {
     setApplications(loadApplications());
+    setReminders(loadReminders());
   }, []);
 
   useEffect(() => {
@@ -272,6 +392,12 @@ export default function Home() {
       saveApplications(applications);
     }
   }, [applications]);
+
+  useEffect(() => {
+    if (reminders.length > 0 || localStorage.getItem(REMINDERS_KEY)) {
+      saveReminders(reminders);
+    }
+  }, [reminders]);
 
   const handleAddApplication = (data: Omit<JobApplication, "id" | "createdAt">) => {
     const newApp: JobApplication = {
@@ -294,12 +420,25 @@ export default function Home() {
 
   const handleDeleteApplication = (id: string) => {
     setApplications(applications.filter((app) => app.id !== id));
+    setReminders(reminders.filter((r) => r.applicationId !== id));
   };
 
   const handleStatusChange = (id: string, newStatus: Status) => {
     setApplications(
       applications.map((app) => (app.id === id ? { ...app, status: newStatus } : app))
     );
+  };
+
+  const handleAddReminder = (data: Omit<Reminder, "id">) => {
+    const newReminder: Reminder = {
+      ...data,
+      id: generateId(),
+    };
+    setReminders([...reminders, newReminder]);
+  };
+
+  const handleDeleteReminder = (id: string) => {
+    setReminders(reminders.filter((r) => r.id !== id));
   };
 
   const openEditDialog = (app: JobApplication) => {
@@ -324,16 +463,6 @@ export default function Home() {
   const filteredAndSortedApplications = useMemo(() => {
     let result = [...applications];
 
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
-      result = result.filter(
-        (app) =>
-          app.companyName.toLowerCase().includes(query) ||
-          app.role.toLowerCase().includes(query) ||
-          app.location.toLowerCase().includes(query)
-      );
-    }
-
     if (filterStatus !== "all") {
       result = result.filter((app) => app.status === filterStatus);
     }
@@ -353,7 +482,23 @@ export default function Home() {
     });
 
     return result;
-  }, [applications, searchQuery, filterStatus, sortField, sortDirection]);
+  }, [applications, filterStatus, sortField, sortDirection]);
+
+  const upcomingReminders = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return reminders
+      .filter((r) => {
+        const reminderDate = new Date(r.date);
+        reminderDate.setHours(0, 0, 0, 0);
+        return !isBefore(reminderDate, today);
+      })
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+      .map((r) => {
+        const app = applications.find((a) => a.id === r.applicationId);
+        return { ...r, application: app };
+      });
+  }, [reminders, applications]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<Status, number> = {
@@ -361,7 +506,7 @@ export default function Home() {
       "mail received": 0,
       "interview call": 0,
       selected: 0,
-      "in waiting": 0,
+      "shortlisted in interview": 0,
     };
     applications.forEach((app) => {
       counts[app.status]++;
@@ -378,13 +523,21 @@ export default function Home() {
     );
   };
 
+  const getReminderUrgency = (dateStr: string) => {
+    const date = new Date(dateStr);
+    if (isToday(date)) return "today";
+    if (isTomorrow(date)) return "tomorrow";
+    if (isBefore(date, addDays(new Date(), 7))) return "week";
+    return "later";
+  };
+
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b bg-card/80 backdrop-blur-sm sticky top-0 z-50">
         <div className="container mx-auto px-4 py-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary to-blue-600 flex items-center justify-center shadow-md">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-400 to-pink-600 flex items-center justify-center shadow-md">
                 <Briefcase className="w-5 h-5 text-white" />
               </div>
               <div>
@@ -395,48 +548,125 @@ export default function Home() {
               </div>
             </div>
 
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-              <DialogTrigger asChild>
-                <Button
-                  data-testid="button-add-application"
-                  className="gap-2 shadow-md hover:shadow-lg transition-shadow"
-                  onClick={() => setEditingApplication(null)}
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Application
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-                <DialogHeader>
-                  <DialogTitle className="font-display">
-                    {editingApplication ? "Edit Application" : "Add New Application"}
-                  </DialogTitle>
-                </DialogHeader>
-                <ApplicationForm
-                  application={editingApplication}
-                  onSubmit={editingApplication ? handleUpdateApplication : handleAddApplication}
-                  onClose={closeDialog}
-                />
-              </DialogContent>
-            </Dialog>
+            <div className="flex gap-2">
+              <Dialog open={isReminderDialogOpen} onOpenChange={setIsReminderDialogOpen}>
+                <DialogTrigger asChild>
+                  <Button
+                    variant="outline"
+                    data-testid="button-add-reminder"
+                    className="gap-2"
+                    disabled={applications.length === 0}
+                  >
+                    <Bell className="w-4 h-4" />
+                    Add Reminder
+                  </Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle className="font-display">Add Reminder</DialogTitle>
+                  </DialogHeader>
+                  <ReminderForm
+                    applications={applications}
+                    onSubmit={handleAddReminder}
+                    onClose={() => setIsReminderDialogOpen(false)}
+                  />
+                </DialogContent>
+              </Dialog>
+
+              <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+                <DialogTrigger asChild>
+                  <Button
+                    data-testid="button-add-application"
+                    className="gap-2 shadow-md hover:shadow-lg transition-shadow"
+                    onClick={() => setEditingApplication(null)}
+                  >
+                    <Plus className="w-4 h-4" />
+                    Add Application
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="font-display">
+                      {editingApplication ? "Edit Application" : "Add New Application"}
+                    </DialogTitle>
+                  </DialogHeader>
+                  <ApplicationForm
+                    application={editingApplication}
+                    onSubmit={editingApplication ? handleUpdateApplication : handleAddApplication}
+                    onClose={closeDialog}
+                  />
+                </DialogContent>
+              </Dialog>
+            </div>
           </div>
         </div>
       </header>
 
       <main className="container mx-auto px-4 py-6">
+        {upcomingReminders.length > 0 && (
+          <Card className="mb-6 border-pink-200 bg-gradient-to-r from-pink-50 to-rose-50">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base font-display flex items-center gap-2 text-pink-700">
+                <Bell className="w-4 h-4" />
+                Upcoming Reminders
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-2">
+                {upcomingReminders.slice(0, 5).map((reminder) => {
+                  const urgency = getReminderUrgency(reminder.date);
+                  return (
+                    <div
+                      key={reminder.id}
+                      className={`flex items-start justify-between gap-3 p-3 rounded-lg ${
+                        urgency === "today"
+                          ? "bg-red-100 border border-red-200"
+                          : urgency === "tomorrow"
+                          ? "bg-amber-100 border border-amber-200"
+                          : "bg-white border border-pink-100"
+                      }`}
+                      data-testid={`reminder-${reminder.id}`}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          {urgency === "today" && (
+                            <AlertCircle className="w-4 h-4 text-red-600" />
+                          )}
+                          <span className="font-medium text-sm">
+                            {reminder.application?.companyName} - {reminder.application?.role}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+                          <Clock className="w-3 h-3" />
+                          {isToday(new Date(reminder.date))
+                            ? "Today"
+                            : isTomorrow(new Date(reminder.date))
+                            ? "Tomorrow"
+                            : format(new Date(reminder.date), "MMM d, yyyy")}
+                        </div>
+                        {reminder.note && (
+                          <p className="mt-1 text-sm text-muted-foreground">{reminder.note}</p>
+                        )}
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 shrink-0"
+                        onClick={() => handleDeleteReminder(reminder.id)}
+                      >
+                        <X className="w-3 h-3" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         <div className="flex flex-col sm:flex-row gap-4 mb-6">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              data-testid="input-search"
-              placeholder="Search by company, role, or location..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10"
-            />
-          </div>
           <Select value={filterStatus} onValueChange={(v) => setFilterStatus(v as Status | "all")}>
-            <SelectTrigger className="w-full sm:w-48" data-testid="select-filter-status">
+            <SelectTrigger className="w-full sm:w-56" data-testid="select-filter-status">
               <SelectValue placeholder="Filter by status" />
             </SelectTrigger>
             <SelectContent>
@@ -456,9 +686,9 @@ export default function Home() {
               <TableIcon className="w-4 h-4" />
               Table
             </TabsTrigger>
-            <TabsTrigger value="kanban" className="gap-2" data-testid="tab-kanban">
+            <TabsTrigger value="workflow" className="gap-2" data-testid="tab-workflow">
               <LayoutGrid className="w-4 h-4" />
-              Kanban
+              Workflow
             </TabsTrigger>
             <TabsTrigger value="analytics" className="gap-2" data-testid="tab-analytics">
               <BarChart3 className="w-4 h-4" />
@@ -470,16 +700,16 @@ export default function Home() {
             {filteredAndSortedApplications.length === 0 ? (
               <Card className="border-dashed">
                 <CardContent className="flex flex-col items-center justify-center py-16">
-                  <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4">
-                    <Briefcase className="w-8 h-8 text-muted-foreground" />
+                  <div className="w-16 h-16 rounded-full bg-pink-100 flex items-center justify-center mb-4">
+                    <Briefcase className="w-8 h-8 text-pink-400" />
                   </div>
                   <h3 className="text-lg font-semibold font-display mb-1">No applications yet</h3>
                   <p className="text-muted-foreground text-sm mb-4">
-                    {searchQuery || filterStatus !== "all"
-                      ? "No applications match your filters"
+                    {filterStatus !== "all"
+                      ? "No applications match your filter"
                       : "Add your first job application to get started"}
                   </p>
-                  {!searchQuery && filterStatus === "all" && (
+                  {filterStatus === "all" && (
                     <Button onClick={() => setIsDialogOpen(true)} data-testid="button-add-first">
                       <Plus className="w-4 h-4 mr-2" />
                       Add Application
@@ -550,7 +780,7 @@ export default function Home() {
                               onValueChange={(value: Status) => handleStatusChange(app.id, value)}
                             >
                               <SelectTrigger
-                                className="w-[140px] h-8 text-xs"
+                                className="w-[180px] h-8 text-xs"
                                 data-testid={`select-status-${app.id}`}
                               >
                                 <StatusBadge status={app.status} />
@@ -614,7 +844,7 @@ export default function Home() {
             )}
           </TabsContent>
 
-          <TabsContent value="kanban" className="mt-0">
+          <TabsContent value="workflow" className="mt-0">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
               {STATUSES.map((status) => {
                 const statusApps = applications.filter((app) => app.status === status);
@@ -642,7 +872,7 @@ export default function Home() {
                             <Card
                               key={app.id}
                               className="cursor-pointer hover:shadow-md transition-shadow"
-                              data-testid={`kanban-card-${app.id}`}
+                              data-testid={`workflow-card-${app.id}`}
                             >
                               <CardContent className="p-3">
                                 <div className="flex items-start justify-between gap-2 mb-2">
@@ -685,6 +915,15 @@ export default function Home() {
                                   <Calendar className="w-3 h-3" />
                                   {format(new Date(app.applicationDate), "MMM d")}
                                 </div>
+                                {app.status === "shortlisted in interview" && app.interviewNotes && (
+                                  <div className="mt-2 p-2 bg-sky-50 rounded text-xs text-sky-700 border border-sky-100">
+                                    <div className="flex items-center gap-1 font-medium mb-1">
+                                      <Bell className="w-3 h-3" />
+                                      Interview Notes
+                                    </div>
+                                    <p className="line-clamp-2">{app.interviewNotes}</p>
+                                  </div>
+                                )}
                                 <Select
                                   value={app.status}
                                   onValueChange={(value: Status) => handleStatusChange(app.id, value)}
@@ -714,38 +953,38 @@ export default function Home() {
 
           <TabsContent value="analytics" className="mt-0">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
-              <Card>
+              <Card className="bg-gradient-to-br from-pink-50 to-rose-50 border-pink-100">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
+                  <CardTitle className="text-sm font-medium text-pink-600">
                     Total Applications
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold font-display" data-testid="text-total-applications">
+                  <div className="text-3xl font-bold font-display text-pink-700" data-testid="text-total-applications">
                     {applications.length}
                   </div>
                 </CardContent>
               </Card>
-              <Card>
+              <Card className="bg-gradient-to-br from-purple-50 to-violet-50 border-purple-100">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
+                  <CardTitle className="text-sm font-medium text-purple-600">
                     Interview Calls
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold font-display text-purple-600">
+                  <div className="text-3xl font-bold font-display text-purple-700">
                     {statusCounts["interview call"]}
                   </div>
                 </CardContent>
               </Card>
-              <Card>
+              <Card className="bg-gradient-to-br from-emerald-50 to-green-50 border-emerald-100">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
+                  <CardTitle className="text-sm font-medium text-emerald-600">
                     Selected
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold font-display text-emerald-600">
+                  <div className="text-3xl font-bold font-display text-emerald-700">
                     {statusCounts.selected}
                   </div>
                 </CardContent>
@@ -762,6 +1001,13 @@ export default function Home() {
                     const count = statusCounts[status];
                     const percentage = applications.length > 0 ? (count / applications.length) * 100 : 0;
                     const colors = STATUS_COLORS[status];
+                    const barColors: Record<Status, string> = {
+                      applied: "bg-pink-400",
+                      "mail received": "bg-amber-400",
+                      "interview call": "bg-purple-400",
+                      selected: "bg-emerald-400",
+                      "shortlisted in interview": "bg-sky-400",
+                    };
                     return (
                       <div key={status} className="space-y-2">
                         <div className="flex items-center justify-between text-sm">
@@ -772,7 +1018,7 @@ export default function Home() {
                         </div>
                         <div className="h-3 bg-muted rounded-full overflow-hidden">
                           <div
-                            className={`h-full ${colors.bg.replace("50", "500")} transition-all duration-500`}
+                            className={`h-full ${barColors[status]} transition-all duration-500`}
                             style={{ width: `${percentage}%` }}
                           />
                         </div>
